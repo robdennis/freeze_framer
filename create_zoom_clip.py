@@ -50,13 +50,22 @@ def main():
         description="Download a YouTube clip and create a zoom/freeze-frame effect timed to an audio track."
     )
     parser.add_argument("url", type=str, help="The full URL of the YouTube video.")
-    parser.add_argument("timestamp", type=int, help="Timestamp in seconds for the end of the clip.")
+    parser.add_argument("timestamp", type=float, help="Timestamp in seconds at which the freeze effect begins.")
     parser.add_argument("--zoom_duration", type=int, default=5,
                         help="Duration of the slow zoom in seconds (default: 5).")
+    parser.add_argument("--clip_duration", type=float, default=5,
+                        help="Duration of the pre-freeze video clip in seconds (default: 5).")
     parser.add_argument("--audio_track", type=str, help="Path to an MP3 audio file to play during the zoom.")
     parser.add_argument("-o", "--output", type=str, default="final_video.mp4",
                         help="Name of the final output video file (default: final_video.mp4).")
+    parser.add_argument("--cookies", type=str, default=None,
+                        help="Path to a cookies file for yt-dlp (e.g. cookies.txt).")
 
+    parser.add_argument(
+        "--clear-temp-files",
+        action="store_true",
+        help="If specified, clears the temp folder before processing begins."
+    )
     # --- CHANGE #1: Added the new --keep-temp-files argument ---
     parser.add_argument(
         "--keep-temp-files",
@@ -66,8 +75,12 @@ def main():
     args = parser.parse_args()
 
     temp_dir = "temp_processing_files"
+    if args.clear_temp_files and os.path.exists(temp_dir):
+        shutil.rmtree(temp_dir)
+        print(f"🧹 Cleared existing temp files in '{temp_dir}'.")
     os.makedirs(temp_dir, exist_ok=True)
 
+    raw_clip_path = os.path.abspath(os.path.join(temp_dir, "1_raw_clip.mp4"))
     base_clip_path = os.path.abspath(os.path.join(temp_dir, "1_base_clip.mp4"))
     last_frame_path = os.path.abspath(os.path.join(temp_dir, "2_last_frame.png"))
     zoom_video_path = os.path.abspath(os.path.join(temp_dir, "3_zoom_video_silent.mp4"))
@@ -82,18 +95,24 @@ def main():
             if not args.keep_temp_files:  # Only show this if we are not debugging
                 print(f"✅ Found existing clip in '{temp_dir}'. Skipping download.")
         else:
-            start_time = max(0, args.timestamp - 5)
-            end_time = args.timestamp
-            cookies_file_path = "cookies.txt"
+            start_time = max(0, args.timestamp - args.clip_duration)
+            end_time = args.timestamp + 3  # extra buffer so keyframe rounding doesn't cut short
             yt_dlp_command = [
                 "yt-dlp",
-                "--cookies", cookies_file_path,  # Tell yt-dlp to use your cookies
                 "--download-sections", f"*{start_time}-{end_time}",
-                "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-                "-o", base_clip_path,
+                "-f", "bestvideo+bestaudio/best",
+                "--merge-output-format", "mp4",
+                "-o", raw_clip_path,
                 args.url
             ]
+            if args.cookies:
+                yt_dlp_command[1:1] = ["--cookies", args.cookies]
             run_command(yt_dlp_command, f"Downloading clip from {start_time}s to {end_time}s")
+            run_command(
+                ["ffmpeg", "-sseof", f"-{args.clip_duration}", "-i", raw_clip_path,
+                 "-t", str(args.clip_duration), "-c:v", "libx264", "-c:a", "aac", "-y", base_clip_path],
+                f"Trimming to precise {args.clip_duration}s ending at timestamp"
+            )
 
         # Step 2: Create the silent zoom effect video
         run_command(["ffmpeg", "-sseof", "-0.1", "-i", base_clip_path, "-vframes", "1", "-y", last_frame_path],
